@@ -168,6 +168,24 @@ ready-made repair prompt.
 is for everything else. Exit code is 1 when anything at `--fail-on` (default
 `warning`) or worse is found.
 
+Or use the bundled action and pre-commit hook:
+
+```yaml
+- uses: number8868/wrongnumber@v0.1.0
+  with:
+    paths: models/
+    args: --schema schema.sql --dialect snowflake
+```
+
+```yaml
+# .pre-commit-config.yaml
+- repo: https://github.com/number8868/wrongnumber
+  rev: v0.1.0
+  hooks:
+    - id: wrongnumber
+      args: [--schema, schema.sql]
+```
+
 Silence a finding you have checked with a comment on the line or the line above:
 
 ```sql

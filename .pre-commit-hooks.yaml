@@ -1,0 +1,6 @@
+- id: wrongnumber
+  name: wrongnumber
+  description: Find SQL that runs fine and returns the wrong number.
+  entry: wrongnumber check
+  language: python
+  types: [sql]

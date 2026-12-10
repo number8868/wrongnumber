@@ -1,0 +1,25 @@
+name: wrongnumber
+description: Find SQL that runs fine and returns the wrong number (join fan-out, NULL traps, integer division).
+branding:
+  icon: alert-triangle
+  color: red
+inputs:
+  paths:
+    description: SQL files or directories to check
+    default: "."
+  args:
+    description: Extra arguments, e.g. "--schema schema.sql --dialect snowflake"
+    default: ""
+  version:
+    description: wrongnumber version to install
+    default: "0.1.0"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: pip install "wrongnumber==${{ inputs.version }}"
+    - shell: bash
+      run: wrongnumber check ${{ inputs.paths }} ${{ inputs.args }} --format github
