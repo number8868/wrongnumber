@@ -69,9 +69,7 @@ class Schema:
     def mapping(self) -> dict[str, dict[str, str]]:
         """The ``{table: {column: type}}`` dict sqlglot's qualifier takes."""
         return {
-            t.name: {c.name: (c.type or "UNKNOWN") for c in t.columns.values()}
-            for t in self.tables.values()
-            if t.columns
+            t.name: {c.name: (c.type or "UNKNOWN") for c in t.columns.values()} for t in self.tables.values() if t.columns
         }
 
     def merge(self, other: Schema) -> Schema:
@@ -99,13 +97,13 @@ class Schema:
     def from_dict(cls, data: dict[str, Any]) -> Schema:
         """Load the documented file format::
 
-            tables:
-              orders:
-                columns: {id: INT, customer_id: INT, amount: DECIMAL}
-                primary_key: [id]
-                unique: [[order_no]]
-                not_null: [customer_id]
-                nullable: [coupon_code]
+        tables:
+          orders:
+            columns: {id: INT, customer_id: INT, amount: DECIMAL}
+            primary_key: [id]
+            unique: [[order_no]]
+            not_null: [customer_id]
+            nullable: [coupon_code]
         """
         tables: dict[str, Table] = {}
         raw = data.get("tables", data)
@@ -202,7 +200,7 @@ def guess_unique(table: str, cols: set[str]) -> bool:
     stems = {base}
     for prefix in ("dim_", "fact_", "tbl_", "t_"):
         if base.startswith(prefix):
-            stems.add(base[len(prefix):])
+            stems.add(base[len(prefix) :])
     for s in list(stems):
         if s.endswith("ies"):
             stems.add(s[:-3] + "y")

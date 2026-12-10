@@ -30,11 +30,14 @@ wrongnumber = "wrongnumber.cli:main"
 packages = ["src/wrongnumber"]
 
 [tool.ruff]
-line-length = 120
+line-length = 125
 target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -167,25 +167,33 @@ def check_fanout(ctx: Context):
 def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause: Cause, severity: str, star: bool):
     agg_sql = ctx.render(agg, 60)
     via_name = ctx.base_table(scope, cause.via) or cause.via
+    target_name = ctx.base_table(scope, target) or target
     if cause.how == "cross":
-        why = f"{via_name} is joined without a condition (a cross join)"
+        why = f"{via_name} is joined without a join condition"
     else:
-        on = ", ".join(f"{cause.via}.{c}" for c in sorted(cause.cols)) or "its join columns"
-        sure = "is not unique" if cause.definite else "may not be unique"
-        why = f"{via_name} {sure} on {on}, so it can match several rows"
+        on = ", ".join(f"{via_name}.{c}" for c in sorted(cause.cols)) or "its join columns"
+        why = f"{on} is not unique" if cause.definite else f"{on} may not be unique"
     if star:
-        msg = f"{agg_sql} counts joined rows, and every table here is repeated by a join: {why}."
-        hint = "Count the rows you mean with COUNT(DISTINCT <key>), or aggregate each one-to-many table in its own subquery first."
-    else:
-        verb = {"Sum": "adds", "Avg": "averages", "Count": "counts"}.get(type(agg).__name__, "aggregates")
         msg = (
-            f"{agg_sql} {verb} each {target} row once per matching {cause.via} row: {why}. "
-            f"The result is inflated." if verb != "averages" else
-            f"{agg_sql} weights each {target} row by its number of matching {cause.via} rows: {why}."
+            f"{agg_sql} counts joined rows, and every table in this join is repeated by another "
+            f"({why}). The count is inflated."
+        )
+        hint = "Count what you mean with COUNT(DISTINCT <key>), or aggregate each one-to-many table in its own subquery."
+    elif isinstance(agg, exp.Avg):
+        msg = (
+            f"{agg_sql} weights each {target_name} row by its number of matching {via_name} rows "
+            f"({why}), so rows with more matches count more."
+        )
+        hint = f"Aggregate {via_name} in a subquery or CTE before joining it."
+    else:
+        verb = "adds" if isinstance(agg, exp.Sum) else "counts"
+        msg = (
+            f"{agg_sql} {verb} each {target_name} row once for every matching {via_name} row "
+            f"({why}). The result is inflated."
         )
         hint = (
-            f"Aggregate {via_name} in a subquery or CTE before joining it, or aggregate {target} "
-            f"separately and join the totals."
+            f"Aggregate {via_name} in a subquery or CTE before joining it, or filter with "
+            f"EXISTS (SELECT 1 FROM {via_name} ...) instead of a join."
         )
     if not cause.definite and cause.how == "unknown":
         hint += f" (Could not verify keys for {via_name}: pass --schema or --db to make this certain.)"
@@ -204,22 +212,24 @@ def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> str
     select = scope.expression
     probe = _with(ctx, _clone_from(select, exp.select("COUNT(*)", f"COUNT(DISTINCT {rowid})")))
     try:
-        (n, d), = db.query(probe.sql(dialect=db.dialect))
+        ((n, d),) = db.query(probe.sql(dialect=db.dialect))
     except Exception:
         return None
     if not d or n <= d:
         return None
-    text = f"In this database the join produces {n:,} rows for {d:,} distinct {target} rows ({n / d:.2f}x on average)."
+    name = ctx.base_table(scope, target) or target
+    text = f"the join returns {n:,} rows for {d:,} {name} rows ({n / d:.2f}x)."
     if isinstance(agg, exp.Sum) and select.args.get("group") is None:
-        once = _clone_from(select, exp.select(
-            exp.alias_(exp.maybe_parse(rowid), "_wn_row"), exp.alias_(agg.this.copy(), "_wn_val")
-        ).distinct())
+        once = _clone_from(
+            select,
+            exp.select(exp.alias_(exp.maybe_parse(rowid), "_wn_row"), exp.alias_(agg.this.copy(), "_wn_val")).distinct(),
+        )
         once = exp.select("SUM(_wn_val)").from_(once.subquery("_wn"))
         full = _clone_from(select, exp.select(agg.copy()))
         try:
-            (as_written,), = db.query(_with(ctx, full).sql(dialect=db.dialect))
-            (counted_once,), = db.query(_with(ctx, once).sql(dialect=db.dialect))
-            text += f" As written: {_fmt(as_written)}. Counting each {target} row once: {_fmt(counted_once)}."
+            ((as_written,),) = db.query(_with(ctx, full).sql(dialect=db.dialect))
+            ((counted_once,),) = db.query(_with(ctx, once).sql(dialect=db.dialect))
+            text += f" As written: {_fmt(as_written)}. Each {name} row counted once: {_fmt(counted_once)}."
         except Exception:
             pass
     return text
@@ -242,9 +252,8 @@ def _with(ctx: Context, query: exp.Select) -> exp.Select:
 
 
 def _fmt(v) -> str:
-    if isinstance(v, float):
-        return f"{v:,.2f}"
     try:
-        return f"{int(v):,}" if float(v) == int(v) else str(v)
+        f = float(v)
     except (TypeError, ValueError):
         return str(v)
+    return f"{int(f):,}" if f == int(f) else f"{f:,.2f}"

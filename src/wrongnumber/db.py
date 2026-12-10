@@ -38,11 +38,17 @@ class Database:
         key = (norm(table), frozenset(norm(c) for c in cols))
         if key not in self._unique_cache:
             col_sql = ", ".join(_q(c) for c in sorted(key[1]))
-            sql = f"SELECT 1 FROM {_qt(table)} GROUP BY {col_sql} HAVING COUNT(*) > 1 LIMIT 1"
+            dupes = f"SELECT 1 FROM {_qt(table)} GROUP BY {col_sql} HAVING COUNT(*) > 1 LIMIT 1"
             try:
-                self._unique_cache[key] = len(self.query(sql)) == 0
+                if self.query(dupes):
+                    verdict = False
+                else:
+                    # No duplicates today. With fewer than two rows that proves nothing.
+                    ((n,),) = self.query(f"SELECT COUNT(*) FROM (SELECT 1 FROM {_qt(table)} LIMIT 2) AS t")
+                    verdict = True if n >= 2 else None
             except Exception:
-                self._unique_cache[key] = None
+                verdict = None
+            self._unique_cache[key] = verdict
         return self._unique_cache[key]
 
 
@@ -80,7 +86,7 @@ class DuckDB(Database):
         for tname, cname, ctype, nullable in rows:
             t = tables.setdefault(norm(tname), Table(norm(tname)))
             t.columns[norm(cname)] = Column(norm(cname), ctype, nullable == "YES")
-        for tname, kind, cols in self.query(
+        for tname, _kind, cols in self.query(
             "SELECT table_name, constraint_type, constraint_column_names "
             "FROM duckdb_constraints() WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE')"
         ):
@@ -128,7 +134,7 @@ def connect(target: str) -> Database:
     """Open ``duckdb:path``, ``sqlite:path``, or a file path by extension."""
     for prefix, kind in (("duckdb:", DuckDB), ("sqlite:", SQLite)):
         if target.startswith(prefix):
-            path = target[len(prefix):]
+            path = target[len(prefix) :]
             path = path[2:] if path.startswith("//") else path  # duckdb://x.db
             return kind.open(path or ":memory:")
     suffix = Path(target).suffix.lower()

@@ -38,6 +38,7 @@ class Report:
     """All findings for one SQL text (possibly several statements)."""
 
     source: str
+    sql: str = ""
     findings: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)  # parse failures etc.
 

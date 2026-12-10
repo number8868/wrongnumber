@@ -1,3 +1,3 @@
 """Importing this package registers every rule with the engine."""
 
-from . import fanout  # noqa: F401
+from . import aggregates, arithmetic, dates, fanout, nulls, ordering  # noqa: F401

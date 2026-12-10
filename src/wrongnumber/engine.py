@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -59,7 +60,7 @@ class Context:
     # ---- reporting helpers
 
     def finding(self, rule_id: str, severity: str, node: exp.Expression | None, message: str, **kw) -> Finding:
-        line, col = position(node)
+        line, col = position(node, self.sql)
         return Finding(
             rule=rule_id,
             name=RULES[rule_id].name if rule_id in RULES else rule_id,
@@ -160,16 +161,34 @@ def derived_unique(scope: Scope, cols: set[str]) -> bool | None:
     return None
 
 
-def position(node: exp.Expression | None) -> tuple[int | None, int | None]:
+def position(node: exp.Expression | None, sql: str = "") -> tuple[int | None, int | None]:
+    """1-based line and column where ``node`` starts in ``sql``.
+
+    sqlglot records each token's character offsets in ``meta``; the leftmost
+    token under ``node`` is where the snippet starts.
+    """
     if node is None:
         return None, None
-    best = None
-    for n in [node, *node.find_all(exp.Identifier)]:
-        meta = n.meta if hasattr(n, "meta") else None
-        if meta and "line" in meta:
-            key = (meta["line"], meta.get("col", 0))
-            best = key if best is None or key < best else best
-    return best if best else (None, None)
+    start = None
+    for n in [node, *node.walk()]:
+        meta = getattr(n, "_meta", None) or {}
+        if "start" in meta:
+            start = meta["start"] if start is None else min(start, meta["start"])
+    if start is None:
+        return None, None
+    # The function name of e.g. SUM(...) is not a token of its own node: back up over it.
+    head = sql[:start]
+    stripped = head.rstrip()
+    if stripped.endswith("(") and not isinstance(node, (exp.Paren, exp.Subquery)):
+        i = len(stripped) - 1
+        j = i
+        while j > 0 and (sql[j - 1].isalnum() or sql[j - 1] == "_"):
+            j -= 1
+        if j < i and isinstance(node, exp.Func):
+            start = j
+    line = sql.count("\n", 0, start) + 1
+    col = start - (sql.rfind("\n", 0, start) + 1) + 1
+    return line, col
 
 
 # ---------------------------------------------------------------------- check
@@ -193,7 +212,7 @@ def check(
         schema = live.merge(schema) if schema else live
     schema = schema or Schema()
     selected = [RULES[r] for r in (rules or RULES)]
-    report = Report(source)
+    report = Report(source, sql)
     try:
         statements = sqlglot.parse(sql, read=dialect)
     except SqlglotError as e:
@@ -206,8 +225,28 @@ def check(
                 report.findings.extend(r.func(ctx))
             except Exception as e:  # a buggy rule must not hide the others
                 report.errors.append(f"rule {r.id} crashed on statement {i + 1}: {type(e).__name__}: {e}")
+    report.findings = [f for f in report.findings if not suppressed(sql, f)]
     report.findings.sort(key=lambda f: (f.statement, f.line or 0, f.col or 0, f.rule))
     return report
+
+
+_IGNORE = re.compile(r"wrongnumber:\s*ignore(?:\s+([A-Za-z0-9_,\s-]+))?", re.I)
+
+
+def suppressed(sql: str, f: Finding) -> bool:
+    """``-- wrongnumber: ignore`` (all rules) or ``-- wrongnumber: ignore WN101`` on the
+    finding's line or the line above it."""
+    if not f.line:
+        return False
+    lines = sql.splitlines()
+    for ln in (f.line - 1, f.line - 2):
+        if 0 <= ln < len(lines):
+            m = _IGNORE.search(lines[ln])
+            if m:
+                ids = {x.strip().upper() for x in re.split(r"[,\s]+", m.group(1) or "") if x.strip()}
+                if not ids or f.rule in ids or f.name.upper() in ids:
+                    return True
+    return False
 
 
 def build_context(sql, stmt, dialect, schema, db, index) -> Context:
