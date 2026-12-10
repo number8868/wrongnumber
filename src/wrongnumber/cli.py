@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+import textwrap
 from pathlib import Path
 
 from . import __version__
@@ -33,7 +35,16 @@ class Style:
 SEV_COLOR = {"error": "red", "warning": "yellow", "info": "blue"}
 
 
-def format_text(reports: list[Report], style: Style) -> str:
+def _wrap(label: str, text: str, width: int, style: Style, *codes: str) -> list[str]:
+    """Wrap ``text`` under a two-space indent, with ``label`` (already styled) on the first line."""
+    prefix = f"{label} " if label else ""
+    plain = len(label) + 1 if label else 0
+    lines = textwrap.wrap(text, width=max(40, width - 2 - plain)) or [""]
+    first = f"  {style(prefix.rstrip(), *codes)} " if label else "  "
+    return [first + lines[0]] + ["  " + " " * plain + ln for ln in lines[1:]]
+
+
+def format_text(reports: list[Report], style: Style, width: int = 100) -> str:
     out: list[str] = []
     for rep in reports:
         lines = rep.sql.splitlines() if rep.sql else []
@@ -46,15 +57,15 @@ def format_text(reports: list[Report], style: Style) -> str:
                 src = lines[f.line - 1]
                 gutter = " " * len(str(f.line))
                 start = max((f.col or 1) - 1, 0)
-                width = max(1, min(len(f.snippet) or 1, len(src) - start))
+                carets = max(1, min(len(f.snippet) or 1, len(src) - start))
                 out.append(f"{gutter} {style('│', 'blue')}")
                 out.append(f"{style(str(f.line), 'blue')} {style('│', 'blue')} {src}")
-                out.append(f"{gutter} {style('│', 'blue')} {' ' * start}{style('^' * width, SEV_COLOR[f.severity])}")
-            out.append(f"  {f.message}")
+                out.append(f"{gutter} {style('│', 'blue')} {' ' * start}{style('^' * carets, SEV_COLOR[f.severity])}")
+            out.extend(_wrap("", f.message, width, style))
             if f.evidence:
-                out.append(f"  {style('measured:', 'bold', 'cyan')} {f.evidence}")
+                out.extend(_wrap("measured:", f.evidence, width, style, "bold", "cyan"))
             if f.hint:
-                out.append(f"  {style('fix:', 'bold', 'green')} {f.hint}")
+                out.extend(_wrap("fix:", f.hint, width, style, "bold", "green"))
             out.append("")
         for err in rep.errors:
             out.append(f"{style(rep.source, 'bold')}  {style('failed', 'bold', 'red')}  {err}")
@@ -140,7 +151,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(text)
     else:
         color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ)
-        print(format_text(reports, Style(color)))
+        width = min(shutil.get_terminal_size((100, 24)).columns, 100)
+        print(format_text(reports, Style(color), width))
     if any(r.errors for r in reports) and not any(r.findings for r in reports):
         return 2
     if args.fail_on == "never":

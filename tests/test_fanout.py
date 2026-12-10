@@ -85,7 +85,7 @@ def test_measured_on_database():
     report = wrongnumber.check("SELECT SUM(o.amount) FROM orders o JOIN items i ON i.order_id = o.id", db=DuckDB(con))
     (f,) = report.findings
     assert f.severity == "error"
-    assert "4 rows for 2 orders rows" in f.evidence
+    assert "4 rows for 2 distinct orders rows" in f.evidence
     assert "As written: 50" in f.evidence and "counted once: 30" in f.evidence
 
 

@@ -161,6 +161,8 @@ def check_fanout(ctx: Context):
             definite = [c for c in causes if c.definite]
             cause = definite[0] if definite else causes[0]
             severity = "error" if definite else "warning"
+            if isinstance(agg, exp.Count) and not star:
+                severity = "warning"  # counting joined rows may be exactly what was meant
             yield _finding(ctx, scope, agg, target, cause, severity, star)
 
 
@@ -185,8 +187,15 @@ def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause
             f"({why}), so rows with more matches count more."
         )
         hint = f"Aggregate {via_name} in a subquery or CTE before joining it."
+    elif isinstance(agg, exp.Count):
+        msg = f"{agg_sql} counts joined rows, one per matching {via_name} row ({why}), not distinct {target_name} rows."
+        col = agg.this.sql(dialect=ctx.dialect) if agg.this is not None else "<key>"
+        hint = (
+            f"If you mean the number of {target_name} rows, use COUNT(DISTINCT {col}) or move the "
+            f"{via_name} condition into EXISTS (...). If you mean {via_name} rows, write COUNT(*)."
+        )
     else:
-        verb = "adds" if isinstance(agg, exp.Sum) else "counts"
+        verb = "adds"
         msg = (
             f"{agg_sql} {verb} each {target_name} row once for every matching {via_name} row "
             f"({why}). The result is inflated."
@@ -199,12 +208,17 @@ def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause
         hint += f" (Could not verify keys for {via_name}: pass --schema or --db to make this certain.)"
     f = ctx.finding("WN101", severity, agg, msg, hint=hint, data={"target": target, "via": cause.via})
     if ctx.db is not None and not star:
-        f.evidence = measure(ctx, scope, agg, target) or ""
+        measured = measure(ctx, scope, agg, target)
+        if measured is not None:
+            f.evidence, factor = measured
+            f.data["factor"] = round(factor, 4)
+            if factor <= 1.0:
+                f.severity = "info"  # possible by the schema, but no row is repeated in this data
     return f
 
 
-def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> str | None:
-    """Count how often each ``target`` row is repeated in the real data."""
+def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> tuple[str, float] | None:
+    """Count how often each ``target`` row is repeated in the real data: ``(text, factor)``."""
     db = ctx.db
     rowid = db.rowid(target) if db else None
     if rowid is None or ctx.base_table(scope, target) is None:
@@ -215,10 +229,12 @@ def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> str
         ((n, d),) = db.query(probe.sql(dialect=db.dialect))
     except Exception:
         return None
-    if not d or n <= d:
-        return None
     name = ctx.base_table(scope, target) or target
-    text = f"the join returns {n:,} rows for {d:,} {name} rows ({n / d:.2f}x)."
+    if not d:
+        return None
+    if n <= d:
+        return f"in this data every {name} row matches at most one row, so the result is not inflated today.", 1.0
+    text = f"the join returns {n:,} rows for {d:,} distinct {name} rows ({n / d:.2f}x)."
     if isinstance(agg, exp.Sum) and select.args.get("group") is None:
         once = _clone_from(
             select,
@@ -232,7 +248,7 @@ def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> str
             text += f" As written: {_fmt(as_written)}. Each {name} row counted once: {_fmt(counted_once)}."
         except Exception:
             pass
-    return text
+    return text, n / d
 
 
 def _clone_from(select: exp.Select, into: exp.Select) -> exp.Select:

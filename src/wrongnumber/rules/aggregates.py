@@ -53,7 +53,9 @@ def count_star_left_join(ctx: Context):
         group_tables = {c.table for g in group.expressions for c in own_columns(g, select)}
         if not group_tables or group_tables & set(optional):
             continue
-        counts = [a for a in own_nodes(select, exp.Count) if _counts_rows(a) and not isinstance(a.parent, exp.Window)]
+        counts = [
+            a for a in own_nodes(select, exp.Count) if _counts_rows(a) and not isinstance(a.parent, (exp.Window, exp.Filter))
+        ]
         for agg in counts:
             right = optional[0]
             name = ctx.base_table(scope, right) or right
@@ -83,7 +85,7 @@ def ungrouped_column(ctx: Context):
         aggs = list(own_nodes(select, exp.AggFunc))
         if dialect == "sqlite" and len(aggs) == 1 and isinstance(aggs[0], (exp.Max, exp.Min)):
             continue  # SQLite defines bare columns with a single MIN()/MAX(): the row holding the extreme
-        grouped = {(c.table, c.name.lower()) for g in group.expressions for c in own_columns(g, select)}
+        grouped = {(g.table, g.name.lower()) for g in group.expressions if isinstance(g, exp.Column)}
         grouped_exprs = {g.sql().lower() for g in group.expressions}
         by_table: dict[str, set[str]] = {}
         for t, n in grouped:

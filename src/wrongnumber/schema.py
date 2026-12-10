@@ -58,9 +58,13 @@ class Schema:
         name = norm(name)
         if name in self.tables:
             return self.tables[name]
-        # allow schema-qualified names: "main.orders" -> "orders"
-        short = name.rsplit(".", 1)[-1]
-        return self.tables.get(short)
+        parts = name.split(".")
+        # "main.orders" / "db.main.orders" -> "orders" only for the default schemas
+        if len(parts) >= 2 and parts[-2] in ("main", "public", "dbo"):
+            return self.tables.get(parts[-1])
+        if len(parts) >= 3:
+            return self.tables.get(".".join(parts[-2:]))
+        return None
 
     def column(self, table: str, column: str) -> Column | None:
         t = self.table(table)

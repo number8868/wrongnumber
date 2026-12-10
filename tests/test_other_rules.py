@@ -115,7 +115,7 @@ def test_date_upper_bound_measured():
         "(1, '2025-01-31 00:00:00'), (2, '2025-01-31 15:00:00'), (3, '2025-01-30 10:00:00')"
     )
     (f,) = wrongnumber.check("SELECT COUNT(*) FROM ev WHERE ts <= '2025-01-31'", db=DuckDB(con)).findings
-    assert "1 rows fall on 2025-01-31" in f.evidence
+    assert "1 ev rows have ts on 2025-01-31" in f.evidence
 
 
 @pytest.mark.parametrize(

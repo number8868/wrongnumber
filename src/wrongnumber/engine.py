@@ -83,7 +83,7 @@ class Context:
         """The real table name behind ``alias`` in ``scope``, if it is a table."""
         src = scope.sources.get(alias)
         if isinstance(src, exp.Table):
-            return ".".join(p.name for p in src.parts) if src.args.get("db") else src.name
+            return ".".join(p.name for p in src.parts[:-1] + [src.this]) if src.args.get("db") else src.name
         return None
 
     def column_nullable(self, scope: Scope, column: exp.Column) -> bool | None:
@@ -114,7 +114,12 @@ class Context:
         cols = {norm(c) for c in cols}
         src = scope.sources.get(alias)
         if isinstance(src, Scope):
-            return derived_unique(src, cols), "derived"
+            verdict = derived_unique(src, cols)
+            if verdict is None:
+                passthrough = self._passthrough(src, cols)
+                if passthrough is not None:
+                    return passthrough
+            return verdict, "derived"
         table = self.base_table(scope, alias)
         if table is None:
             return None, "unknown"
@@ -123,8 +128,8 @@ class Context:
             verdict = t.is_unique_on(cols)
             if verdict is True:
                 return True, "schema"
-            if verdict is False and self.schema.complete_keys:
-                return False, "schema"
+            if self.schema.complete_keys:
+                return False, "schema"  # the schema lists every key and none covers these columns
         if self.db is not None:
             verdict = self.db.is_unique(table, cols)
             if verdict is not None:
@@ -134,6 +139,24 @@ class Context:
         if guess_unique(table, cols):
             return True, "guess"
         return None, "unknown"
+
+    def _passthrough(self, src: Scope, cols: set[str]) -> tuple[bool | None, str] | None:
+        """A CTE like ``SELECT id, name FROM customers WHERE ...`` keeps the keys of its one table."""
+        select = src.expression
+        if not isinstance(select, exp.Select) or select.args.get("joins") or select.args.get("group"):
+            return None
+        if len(src.selected_sources) != 1 or any(e.find(exp.AggFunc, exp.Window) for e in select.expressions):
+            return None
+        mapped = set()
+        for e in select.expressions:
+            inner = e.this if isinstance(e, exp.Alias) else e
+            if isinstance(inner, exp.Column) and norm(e.alias_or_name) in cols:
+                mapped.add(norm(inner.name))
+        if not mapped:
+            return None
+        (inner_alias,) = src.selected_sources
+        verdict, how = self.unique(src, inner_alias, mapped)
+        return (verdict, how) if verdict is not None else None
 
 
 def derived_unique(scope: Scope, cols: set[str]) -> bool | None:

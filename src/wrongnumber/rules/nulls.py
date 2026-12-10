@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
 
@@ -41,9 +43,36 @@ def _nullable_sides(select: exp.Select) -> dict[str, str]:
     return out
 
 
+_SQLITE = sqlite3.connect(":memory:")
+
+
+def _evaluate_with_nulls(node: exp.Expression, alias: str, select: exp.Select) -> bool | None:
+    """Replace ``alias``'s columns by NULL and evaluate the predicate.
+
+    Returns True when it cannot be true (the row is rejected), False when it can,
+    None when the predicate still depends on other columns or cannot be evaluated.
+    """
+    if node.find(exp.Subquery, exp.Exists, exp.Query) is not None:
+        return None
+    mine = own_columns(node, select)
+    if not mine or any(c.table != alias for c in mine):
+        return None
+    probe = node.copy().transform(lambda n: exp.Null() if isinstance(n, exp.Column) else n)
+    try:
+        (value,) = _SQLITE.execute(f"SELECT ({probe.sql(dialect='sqlite')}) IS TRUE").fetchone()
+    except sqlite3.Error:
+        return None
+    return not value
+
+
 def _rejects_nulls(node: exp.Expression, alias: str, select: exp.Select) -> bool:
     """Is ``node`` false/unknown whenever every column of ``alias`` is NULL?"""
     node = unparen(node)
+    if isinstance(node, exp.Not) and isinstance(unparen(node.this), exp.Is):
+        return False  # `b.id IS NOT NULL` is an explicit, intended inner join
+    exact = _evaluate_with_nulls(node, alias, select)
+    if exact is not None:
+        return exact
     if isinstance(node, exp.Or):
         return _rejects_nulls(node.this, alias, select) and _rejects_nulls(node.expression, alias, select)
     if isinstance(node, exp.And):
@@ -117,15 +146,21 @@ def not_in_null(ctx: Context):
                 continue
             out = inner.expressions[0]
             out = out.this if isinstance(out, exp.Alias) else out
+            while isinstance(out, (exp.Cast, exp.TryCast, exp.Paren)):  # CAST(NULL AS ...) is still NULL
+                out = out.this
             if not isinstance(out, exp.Column):
                 continue
             inner_scope = scope_of(ctx.scopes, inner) or scope
             where = inner.args.get("where")
             if where is not None and any(
-                isinstance(c, exp.Not) and is_null_check(c.this, out) for c in conjuncts(where.this)
+                (isinstance(c, exp.Not) and is_null_check(c.this, out)) or _rejects_nulls(c, out.table, inner)
+                for c in conjuncts(where.this)
+                if any(x.table == out.table and x.name.lower() == out.name.lower() for x in own_columns(c, inner))
             ):
                 continue
             nullable = ctx.column_nullable(inner_scope, out)
+            if out.table in _nullable_sides(inner):
+                nullable = True  # an outer join fills this column with NULL for unmatched rows
             if nullable is False:
                 continue
             nulls = _null_count(ctx, inner_scope, out)

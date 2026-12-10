@@ -25,7 +25,7 @@ def _is_timestamp(ctx: Context, scope: Scope, node: exp.Expression) -> bool:
 
 def _excluded_rows(ctx: Context, scope: Scope, col: exp.Column, day: str) -> int | None:
     table = ctx.base_table(scope, col.table)
-    if ctx.db is None or table is None:
+    if ctx.db is None or table is None or day >= "9999-12-31":
         return None
     nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
     c = exp.column(col.name)
@@ -66,6 +66,8 @@ def date_upper_bound(ctx: Context):
             if not _is_timestamp(ctx, scope, col):
                 continue
             col = unparen(col)
+            if day >= "9999-12-31":
+                continue  # an "open-ended" sentinel, nothing after it
             nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
             missed = _excluded_rows(ctx, scope, col, day)
             if missed == 0:
@@ -79,5 +81,6 @@ def date_upper_bound(ctx: Context):
                 hint=f"Use a half-open range: {ctx.render(col)} < '{nxt}'.",
             )
             if missed:
-                f.evidence = f"{missed:,} rows fall on {day} after midnight and are excluded."
+                name = ctx.base_table(scope, col.table) or col.table
+                f.evidence = f"{missed:,} {name} rows have {col.name} on {day} after midnight; this range leaves them out."
             yield f

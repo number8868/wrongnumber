@@ -28,8 +28,16 @@ def is_integer(ctx: Context, scope: Scope, node: exp.Expression) -> bool:
         return bool(INT_TYPE.match(ctx.column_type(scope, node).strip()))
     if isinstance(node, (exp.Cast, exp.TryCast)):
         return bool(INT_TYPE.match(node.to.sql().strip()))
+    if isinstance(node, exp.Filter):  # COUNT(*) FILTER (WHERE ...)
+        return is_integer(ctx, scope, node.this)
     if isinstance(node, (exp.Count, exp.Length)):
         return True
+    if isinstance(node, exp.Sum) and (ctx.dialect or "").lower() in ("postgres", "redshift", "materialize"):
+        # Postgres: SUM(smallint/int) is bigint, SUM(bigint) is numeric
+        arg = unparen(node.this)
+        if isinstance(arg, exp.Column) and re.match(r"^(BIGINT|INT8|BIGSERIAL)", ctx.column_type(scope, arg).strip(), re.I):
+            return False
+        return is_integer(ctx, scope, node.this)
     if isinstance(node, (exp.Sum, exp.Min, exp.Max, exp.Abs)):
         return is_integer(ctx, scope, node.this)
     if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Mod)):

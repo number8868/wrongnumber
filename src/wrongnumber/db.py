@@ -60,6 +60,11 @@ def _qt(name: str) -> str:
     return ".".join(_q(p) for p in name.split("."))
 
 
+def _table_key(schema: str, table: str) -> str:
+    """Tables in the default schema are known by their bare name, others as schema.table."""
+    return norm(table) if norm(schema) in ("main", "public", "") else f"{norm(schema)}.{norm(table)}"
+
+
 class DuckDB(Database):
     dialect = "duckdb"
 
@@ -78,20 +83,22 @@ class DuckDB(Database):
     def schema(self) -> Schema:
         tables: dict[str, Table] = {}
         rows = self.query(
-            "SELECT table_name, column_name, data_type, is_nullable "
+            "SELECT table_schema, table_name, column_name, data_type, is_nullable "
             "FROM information_schema.columns "
             "WHERE table_schema NOT IN ('information_schema', 'pg_catalog') "
-            "ORDER BY table_name, ordinal_position"
+            "ORDER BY table_schema, table_name, ordinal_position"
         )
-        for tname, cname, ctype, nullable in rows:
-            t = tables.setdefault(norm(tname), Table(norm(tname)))
+        for sname, tname, cname, ctype, nullable in rows:
+            key = _table_key(sname, tname)
+            t = tables.setdefault(key, Table(key))
             t.columns[norm(cname)] = Column(norm(cname), ctype, nullable == "YES")
-        for tname, _kind, cols in self.query(
-            "SELECT table_name, constraint_type, constraint_column_names "
+        for sname, tname, _kind, cols in self.query(
+            "SELECT schema_name, table_name, constraint_type, constraint_column_names "
             "FROM duckdb_constraints() WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE')"
         ):
-            if norm(tname) in tables:
-                tables[norm(tname)].unique_keys.append(frozenset(norm(c) for c in cols))
+            key = _table_key(sname, tname)
+            if key in tables:
+                tables[key].unique_keys.append(frozenset(norm(c) for c in cols))
         return Schema(tables, complete_keys=False)
 
 
@@ -123,9 +130,12 @@ class SQLite(Database):
                 t.unique_keys.append(frozenset(c for _, c in sorted(pk)))
             for row in self.query(f"PRAGMA index_list({_q(tname)})"):
                 idx_name, unique = row[1], row[2]
-                if unique:
-                    cols = [norm(r[2]) for r in self.query(f"PRAGMA index_info({_q(idx_name)})")]
-                    t.unique_keys.append(frozenset(cols))
+                partial = len(row) > 4 and row[4]
+                if not unique or partial:
+                    continue  # a partial index is unique only where its WHERE holds
+                names = [r[2] for r in self.query(f"PRAGMA index_info({_q(idx_name)})")]
+                if names and all(n is not None for n in names):  # None = expression index
+                    t.unique_keys.append(frozenset(norm(n) for n in names))
             tables[t.name] = t
         return Schema(tables, complete_keys=False)
 
