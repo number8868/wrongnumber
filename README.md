@@ -6,8 +6,9 @@
 </p>
 
 <p align="center">
-  <b>A linter for SQL that runs fine and returns the wrong number.</b><br>
-  For analysts, data engineers, and the LLM agents that now write half of their queries.
+  <b>Find the SQL bugs that still return a number.</b><br>
+  Join fan-out, NULL traps, integer division and date bounds, in hand-written or LLM-written SQL.<br>
+  Point it at the database and it measures how far off the result is.
 </p>
 
 <p align="center">
@@ -15,7 +16,7 @@
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776ab">
   <a href="https://github.com/number8868/wrongnumber/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/number8868/wrongnumber/ci.yml?label=tests"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-1a7f37"></a>
-  <img alt="rules" src="https://img.shields.io/badge/rules-10-9a6700">
+  <img alt="rules" src="https://img.shields.io/badge/rules-11-9a6700">
 </p>
 
 <p align="center">
@@ -30,25 +31,24 @@
 ---
 
 A syntax error stops a query. A wrong join does not. It returns a number that
-looks reasonable, it goes into a dashboard, and nobody finds out.
+looks reasonable, the number goes into a dashboard, and nobody finds out.
 
 This query asks for March revenue from orders that contained a mug. It runs
-without an error and it is **78% too high**:
+without an error and returns **11,992.70**. The right answer is **6,568.66**:
 
 ```sql
 SELECT SUM(o.amount) AS revenue
 FROM orders o
 JOIN order_items i ON i.order_id = o.id          -- an order with 3 mugs is counted 3 times
 WHERE i.sku LIKE 'MUG%'
-  AND o.created_at BETWEEN '2025-03-01' AND '2025-03-31';   -- misses Mar 31 after 00:00
+  AND o.created_at >= '2025-03-01' AND o.created_at < '2025-04-01';
 ```
 
-`wrongnumber` reads the query, works out which joins repeat rows and which
-predicates quietly drop them, and, if you point it at the database, **measures
-how far off the answer is**:
+`wrongnumber` works out which joins repeat rows and which predicates quietly
+drop them. With `--db` it also **measures the damage on your data**:
 
 <p align="center">
-  <img alt="wrongnumber output: join fan-out inflates SUM(o.amount) from 6,437.50 to 11,730.38, and a timestamp BETWEEN misses the last day" src="docs/assets/demo.svg" width="860">
+  <img alt="wrongnumber output: join fan-out inflates SUM(o.amount) from 6,568.66 to 11,992.70" src="docs/assets/demo.svg" width="860">
 </p>
 
 ## Quick start
@@ -67,7 +67,8 @@ wrongnumber report.sql --db duckdb:warehouse.duckdb
 wrongnumber report.sql --db sqlite:app.db
 ```
 
-It parses 30+ dialects through [sqlglot](https://github.com/tobymao/sqlglot):
+Parsing goes through [sqlglot](https://github.com/tobymao/sqlglot), so most dialects work; the
+rules are tested on DuckDB, SQLite and Postgres syntax:
 `--dialect postgres | snowflake | bigquery | duckdb | sqlite | tsql | mysql | ...`
 
 ## What it catches
@@ -76,7 +77,7 @@ Each rule targets one way a query can return a confident wrong answer.
 
 | Rule | Name | What goes wrong |
 |---|---|---|
-| WN101 | `join-fanout` | `SUM`/`COUNT`/`AVG` after a one-to-many join counts the same row several times. Checks every join path, CTEs, subqueries and implicit joins. |
+| WN101 | `join-fanout` | `SUM`/`COUNT`/`AVG` after a one-to-many join counts the same row several times. Follows multi-hop joins, CTEs, subqueries, `USING` and joins written in `WHERE`. |
 | WN102 | `sum-distinct` | `SUM(DISTINCT amount)`: two different orders of 20.00 count once. Often a wrong fix for fan-out. |
 | WN104 | `count-star-left-join` | `COUNT(*)` after a LEFT JOIN gives 1, not 0, for groups with no match. |
 | WN201 | `left-join-filtered` | A `WHERE` on the optional side of a LEFT JOIN removes the rows the LEFT JOIN kept. |
@@ -126,9 +127,14 @@ NULLs, a timestamp column that only holds midnights) are not reported.
 
 ## Use it with LLM agents
 
-Text-to-SQL models fail in two ways. Queries that error out are easy: feed the
-error back and retry. Queries that run and answer a slightly different question
-survive every retry. `wrongnumber` turns the second kind into the first.
+Text-to-SQL loops retry on errors, so queries that fail get fixed. Queries that
+run and quietly double count survive every retry. `wrongnumber` gives those an
+error message the model can act on.
+
+It is a guard, not a judge: it knows structural mistakes, not what the user
+meant. On a small test of 90 answers from a local 7B model it flagged none of
+the 40 correct answers and only 1 of the 50 wrong ones; most wrong answers used
+the wrong metric or filter, which no structural check can see.
 
 **In a text-to-SQL loop**
 
@@ -170,13 +176,29 @@ SELECT SUM(o.amount)  -- wrongnumber: ignore WN101 (one item per order by contra
 
 ## BIRD benchmark
 
-<!-- filled in from bench/results -->
+[BIRD](https://bird-bench.github.io) is a widely used text-to-SQL benchmark:
+models are scored against its "gold" SQL. We ran `wrongnumber --db` over all
+1,534 gold queries of the dev set (2.5 minutes) and checked the findings by hand
+against each question.
+
+> **40 gold queries return a wrong answer to the question as worded.**
+> 15 of 18 `error` findings were real; the review of every verdict is in
+> [`bench/bird_review.csv`](bench/bird_review.csv).
+
+| # | Question | What the gold SQL does |
+|---|---|---|
+| 1529 | How much did customer 38508 spend at the gas stations? | joins a table with 20 rows per customer: **68,740.20** instead of **3,437.01** |
+| 963 | How many French drivers have a lap under 2:00? | `COUNT(drivers.driverId)` over lap times: **24,465** instead of **9** |
+| 1033 | Average height of players born 1990–1995? | `SUM(height) / COUNT(id)` on integers drops the decimals |
+| 603 | Sum of favourite counts of user 686 in 2011? | `SUM(DISTINCT ...)` drops posts that share a count |
+
+Method, per-rule precision and caveats: [`bench/README.md`](bench/README.md).
 
 ## What it is not
 
 - **Not a style linter.** [SQLFluff](https://github.com/sqlfluff/sqlfluff)
-  formats and enforces conventions; `wrongnumber` only reports queries whose
-  result is wrong. They work well together.
+  formats and enforces conventions; `wrongnumber` only looks for patterns that
+  change the result. They work well together.
 - **Not a proof of correctness.** It knows common failure patterns, not what
   you meant. A clean report means none of these patterns were found.
 - **Never writes.** With `--db` it only runs `SELECT`s and opens SQLite and

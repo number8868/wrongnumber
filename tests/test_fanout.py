@@ -5,7 +5,7 @@ import wrongnumber
 from wrongnumber import Schema
 from wrongnumber.db import DuckDB
 
-from .conftest import found
+from .conftest import SHOP, found
 
 BAD = [
     # amount repeated once per item
@@ -119,3 +119,31 @@ def test_using_clause():
     )
     assert found("SELECT SUM(o.amount) FROM o JOIN p USING (oid)", schema=schema) == ["WN101"]
     assert found("SELECT SUM(o.amount) FROM p JOIN o USING (oid)", schema=schema) == ["WN101"]
+
+
+def test_indicator_sum_is_a_row_count_warning():
+    sql = "SELECT SUM(CASE WHEN c.country = 'DE' THEN 1 ELSE 0 END) FROM orders o JOIN customers c ON c.id = o.customer_id"
+    assert found(sql) == []  # counts orders of German customers: orders keep their grain
+    # counting the key of a repeated table says "I count orders": warn
+    sql = "SELECT COUNT(o.id) FROM orders o JOIN order_items i ON i.order_id = o.id WHERE i.sku = 'MUG'"
+    report = wrongnumber.check(sql, dialect="duckdb", schema=SHOP)
+    assert [(f.rule, f.severity) for f in report.findings] == [("WN101", "warning")]
+    # chasm trap: no table keeps its grain, so even a row count is wrong
+    sql = (
+        "SELECT SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END) FROM orders o "
+        "JOIN order_items i ON i.order_id = o.id JOIN payments p ON p.order_id = o.id"
+    )
+    assert found(sql) == ["WN101"]
+
+
+def test_sum_unchanged_when_filter_pins_the_many_side():
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE t (id INT PRIMARY KEY, price INT, cust INT); CREATE TABLE ym (cust INT, month TEXT);"
+        "INSERT INTO t VALUES (1, 10, 7), (2, 20, 7); INSERT INTO ym VALUES (7, '2012-01'), (7, '2012-02');"
+    )
+    sql = "SELECT SUM(CASE WHEN ym.month = '2012-01' THEN t.price ELSE 0 END) FROM t JOIN ym ON ym.cust = t.cust"
+    (f,) = wrongnumber.check(sql, db=DuckDB(con)).findings
+    assert f.severity == "info"
+    (f,) = wrongnumber.check("SELECT SUM(t.price) FROM t JOIN ym ON ym.cust = t.cust", db=DuckDB(con)).findings
+    assert f.severity == "error" and "As written: 60" in f.evidence

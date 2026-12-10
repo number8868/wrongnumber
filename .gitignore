@@ -6,3 +6,4 @@ dist/
 .ruff_cache/
 *.duckdb.wal
 bench/results/*.jsonl
+examples/shop/shop.duckdb

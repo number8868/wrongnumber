@@ -13,7 +13,7 @@ from __future__ import annotations
 from sqlglot import exp
 
 from ..engine import Context, rule
-from .util import in_aggregate, own_columns, own_nodes, select_scopes
+from .util import conjuncts, in_aggregate, own_columns, own_nodes, select_scopes
 
 
 @rule("WN102", "sum-distinct", "SUM/AVG(DISTINCT x) collapses equal values from different rows.")
@@ -69,6 +69,28 @@ def count_star_left_join(ctx: Context):
             )
 
 
+def _equal_columns(select: exp.Select, cols: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Columns equal to ``cols`` through ``a.x = b.y`` conditions in JOIN ... ON and WHERE."""
+    pairs = []
+    conds = [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on") is not None]
+    if select.args.get("where") is not None:
+        conds.append(select.args["where"].this)
+    for cond in conds:
+        for c in conjuncts(cond):
+            if isinstance(c, exp.EQ) and isinstance(c.this, exp.Column) and isinstance(c.expression, exp.Column):
+                pairs.append(((c.this.table, c.this.name.lower()), (c.expression.table, c.expression.name.lower())))
+    out = set(cols)
+    changed = True
+    while changed:
+        changed = False
+        for a, b in pairs:
+            for x, y in ((a, b), (b, a)):
+                if x in out and y not in out:
+                    out.add(y)
+                    changed = True
+    return out - cols
+
+
 ARBITRARY_DIALECTS = {"sqlite", "mysql", "doris", "starrocks"}
 
 
@@ -86,6 +108,7 @@ def ungrouped_column(ctx: Context):
         if dialect == "sqlite" and len(aggs) == 1 and isinstance(aggs[0], (exp.Max, exp.Min)):
             continue  # SQLite defines bare columns with a single MIN()/MAX(): the row holding the extreme
         grouped = {(g.table, g.name.lower()) for g in group.expressions if isinstance(g, exp.Column)}
+        grouped |= _equal_columns(select, grouped)  # GROUP BY m.team_id with JOIN t ON t.id = m.team_id
         grouped_exprs = {g.sql().lower() for g in group.expressions}
         by_table: dict[str, set[str]] = {}
         for t, n in grouped:

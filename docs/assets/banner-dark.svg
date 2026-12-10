@@ -12,10 +12,10 @@
     <text x="22" y="70" font-size="13" fill="#8b949e">JOIN order_items i ON …</text>
     <line x1="22" y1="84" x2="278" y2="84" stroke="#30363d" stroke-dasharray="4 4"/>
     <text x="22" y="114" font-size="13" fill="#8b949e">as written</text>
-    <text x="278" y="114" font-size="22" text-anchor="end" fill="#ff7b72" font-weight="700">11,730.38</text>
+    <text x="278" y="114" font-size="22" text-anchor="end" fill="#ff7b72" font-weight="700">11,992.70</text>
     <line x1="160" y1="107" x2="280" y2="107" stroke="#ff7b72" stroke-width="2"/>
-    <text x="22" y="148" font-size="13" fill="#8b949e">correct</text>
+    <text x="22" y="148" font-size="13" fill="#8b949e">each order once</text>
     <text x="278" y="148" font-size="22" text-anchor="end" fill="#3fb950" font-weight="700">6,568.66</text>
-    <text x="22" y="170" font-size="12" fill="#f2cc60">+78% · no error raised</text>
+    <text x="22" y="170" font-size="12" fill="#f2cc60">same orders, amounts repeated</text>
   </g>
 </svg>

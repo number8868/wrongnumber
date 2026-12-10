@@ -6,7 +6,7 @@ import duckdb
 
 import wrongnumber
 from wrongnumber import Schema
-from wrongnumber.db import SQLite, DuckDB
+from wrongnumber.db import DuckDB, SQLite
 
 DDL = """
 CREATE TABLE customers(id INT PRIMARY KEY, name TEXT);

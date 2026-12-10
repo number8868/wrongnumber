@@ -96,6 +96,14 @@ def build_graph(scope: Scope) -> JoinGraph:
     return g
 
 
+def _counts_a_key(ctx: Context, scope: Scope, agg: exp.Expression) -> bool:
+    """COUNT(t.id) where id is a key of t: the author is counting t's rows."""
+    arg = agg.this if isinstance(agg, exp.Count) else None
+    if not isinstance(arg, exp.Column) or not arg.table:
+        return False
+    return ctx.unique(scope, arg.table, {arg.name})[0] is True
+
+
 def _constant(node: exp.Expression) -> bool:
     return isinstance(node, (exp.Literal, exp.Null, exp.Boolean, exp.Placeholder, exp.Parameter)) or (
         isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal)
@@ -147,6 +155,8 @@ def check_fanout(ctx: Context):
             if isinstance(agg.this, exp.Distinct):
                 continue
             refs = {c.table for c in agg.find_all(exp.Column) if c.table in g.edges}
+            if is_row_count(agg) and not _counts_a_key(ctx, scope, agg):
+                refs = set()  # counts joined rows: wrong only if no table keeps its grain
             star = not refs
             targets = refs or set(g.aliases)
             per_target = {}
@@ -161,9 +171,35 @@ def check_fanout(ctx: Context):
             definite = [c for c in causes if c.definite]
             cause = definite[0] if definite else causes[0]
             severity = "error" if definite else "warning"
-            if isinstance(agg, exp.Count) and not star:
+            if is_row_count(agg) and not star:
                 severity = "warning"  # counting joined rows may be exactly what was meant
             yield _finding(ctx, scope, agg, target, cause, severity, star)
+
+
+def _constant(node: exp.Expression | None) -> bool:
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node is None or isinstance(node, (exp.Literal, exp.Null, exp.Boolean))
+
+
+def is_row_count(agg: exp.Expression) -> bool:
+    """COUNT(x), and SUM of an indicator: SUM(CASE WHEN ... THEN 1 ELSE 0 END), SUM(IIF(c, 1, 0)), SUM(a = b).
+
+    These count joined rows that satisfy a condition, which is often what the author meant.
+    """
+    if isinstance(agg, exp.Count):
+        return True
+    if not isinstance(agg, exp.Sum):
+        return False
+    arg = agg.this
+    while isinstance(arg, exp.Paren):
+        arg = arg.this
+    if isinstance(arg, exp.Case):
+        values = [i.args.get("true") for i in arg.args.get("ifs") or []] + [arg.args.get("default")]
+        return all(_constant(v) for v in values)
+    if isinstance(arg, exp.If):
+        return _constant(arg.args.get("true")) and _constant(arg.args.get("false"))
+    return isinstance(arg, (exp.Predicate, exp.Literal))
 
 
 def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause: Cause, severity: str, star: bool):
@@ -187,9 +223,9 @@ def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause
             f"({why}), so rows with more matches count more."
         )
         hint = f"Aggregate {via_name} in a subquery or CTE before joining it."
-    elif isinstance(agg, exp.Count):
+    elif is_row_count(agg):
         msg = f"{agg_sql} counts joined rows, one per matching {via_name} row ({why}), not distinct {target_name} rows."
-        col = agg.this.sql(dialect=ctx.dialect) if agg.this is not None else "<key>"
+        col = agg.this.sql(dialect=ctx.dialect) if isinstance(agg, exp.Count) and agg.this is not None else "<key>"
         hint = (
             f"If you mean the number of {target_name} rows, use COUNT(DISTINCT {col}) or move the "
             f"{via_name} condition into EXISTS (...). If you mean {via_name} rows, write COUNT(*)."
@@ -210,15 +246,19 @@ def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause
     if ctx.db is not None and not star:
         measured = measure(ctx, scope, agg, target)
         if measured is not None:
-            f.evidence, factor = measured
+            f.evidence, factor, unchanged = measured
             f.data["factor"] = round(factor, 4)
-            if factor <= 1.0:
-                f.severity = "info"  # possible by the schema, but no row is repeated in this data
+            if factor <= 1.0 or unchanged:
+                f.severity = "info"  # possible by the schema, but it does not change the result on this data
     return f
 
 
-def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> tuple[str, float] | None:
-    """Count how often each ``target`` row is repeated in the real data: ``(text, factor)``."""
+def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> tuple[str, float, bool] | None:
+    """How often each ``target`` row is repeated in the real data.
+
+    Returns ``(text, factor, unchanged)``; ``unchanged`` is True when the aggregate gives the
+    same value with every row counted once (for example, a filter pins the many side to one row).
+    """
     db = ctx.db
     rowid = db.rowid(target) if db else None
     if rowid is None or ctx.base_table(scope, target) is None:
@@ -233,8 +273,9 @@ def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> tup
     if not d:
         return None
     if n <= d:
-        return f"in this data every {name} row matches at most one row, so the result is not inflated today.", 1.0
+        return f"in this data every {name} row matches at most one row, so the result is not inflated today.", 1.0, True
     text = f"the join returns {n:,} rows for {d:,} distinct {name} rows ({n / d:.2f}x)."
+    unchanged = False
     if isinstance(agg, exp.Sum) and select.args.get("group") is None:
         once = _clone_from(
             select,
@@ -246,9 +287,10 @@ def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> tup
             ((as_written,),) = db.query(_with(ctx, full).sql(dialect=db.dialect))
             ((counted_once,),) = db.query(_with(ctx, once).sql(dialect=db.dialect))
             text += f" As written: {_fmt(as_written)}. Each {name} row counted once: {_fmt(counted_once)}."
+            unchanged = as_written == counted_once
         except Exception:
             pass
-    return text, n / d
+    return text, n / d, unchanged
 
 
 def _clone_from(select: exp.Select, into: exp.Select) -> exp.Select:

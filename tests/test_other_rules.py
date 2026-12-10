@@ -167,3 +167,10 @@ def test_limit_without_order(sql):
 )
 def test_limit_without_order_silent(sql):
     assert "WN601" not in found(sql)
+
+
+def test_ungrouped_column_determined_through_join_equality():
+    sql = "SELECT c.name, COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY o.customer_id"
+    assert "WN501" not in found(sql, dialect="sqlite")
+    sql = "SELECT c.name, COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY o.status"
+    assert "WN501" in found(sql, dialect="sqlite")

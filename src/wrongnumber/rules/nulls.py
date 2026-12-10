@@ -176,8 +176,8 @@ def not_in_null(ctx: Context):
             )
             if nulls is not None:
                 f.evidence = f"{ctx.render(out)} has {nulls:,} NULL value{'s' * (nulls != 1)} in this database."
-                if nulls == 0 and severity == "warning":
-                    f.severity = "info"
+                if nulls == 0:
+                    f.severity = "info"  # a latent trap: correct today, wrong after the first NULL
             yield f
 
 
