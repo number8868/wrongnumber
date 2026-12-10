@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wrongnumber"
+version = "0.1.0"
+description = "Find SQL that runs fine and returns the wrong number: join fan-out, NULL traps, integer division and more."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["sqlglot>=27"]
+keywords = ["sql", "linter", "text-to-sql", "llm", "data-quality", "duckdb"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.optional-dependencies]
+duckdb = ["duckdb>=1.0"]
+yaml = ["pyyaml>=6"]
+mcp = ["mcp>=1.0"]
+dev = ["pytest>=8", "ruff>=0.6", "duckdb>=1.0", "pyyaml>=6"]
+
+[project.scripts]
+wrongnumber = "wrongnumber.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wrongnumber"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

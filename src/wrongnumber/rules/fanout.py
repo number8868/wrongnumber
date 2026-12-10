@@ -1,0 +1,250 @@
+"""WN101 join fan-out: aggregates that count the same row more than once.
+
+``SUM(orders.amount)`` after ``JOIN order_items`` adds each order's amount
+once per item. The query runs and returns a plausible, inflated number. This
+is the most common silent error in hand-written and LLM-written SQL alike.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+from sqlglot import exp
+from sqlglot.optimizer.scope import Scope
+
+from ..engine import Context, derived_unique, rule
+from ..schema import norm
+from .util import conjuncts, own_nodes
+
+AGGS = (exp.Sum, exp.Avg, exp.Count)
+
+
+@dataclass
+class Edge:
+    other: str
+    my_cols: set[str]
+    other_cols: set[str]
+
+
+@dataclass
+class Cause:
+    via: str  # alias of the table that multiplies rows
+    cols: set[str]
+    definite: bool
+    how: str
+
+
+@dataclass
+class JoinGraph:
+    aliases: list[str]
+    edges: dict[str, list[Edge]] = field(default_factory=dict)
+    pinned: dict[str, set[str]] = field(default_factory=dict)
+    grouped: dict[str, set[str]] = field(default_factory=dict)
+
+
+def build_graph(scope: Scope) -> JoinGraph:
+    select = scope.expression
+    aliases = list(scope.selected_sources)
+    g = JoinGraph(aliases, {a: [] for a in aliases}, {a: set() for a in aliases}, {a: set() for a in aliases})
+    pairs: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+
+    def add_eq(left: exp.Expression, right: exp.Expression) -> None:
+        lc, rc = isinstance(left, exp.Column), isinstance(right, exp.Column)
+        if lc and rc and left.table in g.edges and right.table in g.edges and left.table != right.table:
+            a, b = left.table, right.table
+            key = (a, b) if a < b else (b, a)
+            cols = pairs.setdefault(key, (set(), set()))
+            if a < b:
+                cols[0].add(norm(left.name))
+                cols[1].add(norm(right.name))
+            else:
+                cols[0].add(norm(right.name))
+                cols[1].add(norm(left.name))
+        elif lc and left.table in g.pinned and _constant(right):
+            g.pinned[left.table].add(norm(left.name))
+        elif rc and right.table in g.pinned and _constant(left):
+            g.pinned[right.table].add(norm(right.name))
+
+    conditions: list[exp.Expression] = []
+    for join in select.args.get("joins") or []:
+        if join.args.get("on") is not None:
+            conditions.append(join.args["on"])
+        using = join.args.get("using")
+        if using:
+            right = join.this.alias_or_name
+            for ident in using:
+                name = norm(ident.name)
+                for other in aliases:
+                    if other != right:
+                        add_eq(exp.column(name, table=other), exp.column(name, table=right))
+                        break
+    if select.args.get("where") is not None:
+        conditions.append(select.args["where"].this)
+    for cond in conditions:
+        for c in conjuncts(cond):
+            if isinstance(c, exp.EQ):
+                add_eq(c.this, c.expression)
+    for (a, b), (ca, cb) in pairs.items():
+        g.edges[a].append(Edge(b, ca, cb))
+        g.edges[b].append(Edge(a, cb, ca))
+    group = select.args.get("group")
+    if group is not None:
+        for e in group.expressions:
+            if isinstance(e, exp.Column) and e.table in g.grouped:
+                g.grouped[e.table].add(norm(e.name))
+    return g
+
+
+def _constant(node: exp.Expression) -> bool:
+    return isinstance(node, (exp.Literal, exp.Null, exp.Boolean, exp.Placeholder, exp.Parameter)) or (
+        isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal)
+    )
+
+
+def multipliers(ctx: Context, scope: Scope, g: JoinGraph, start: str) -> list[Cause]:
+    """Tables whose join repeats rows of ``start`` (within one output group)."""
+    causes: list[Cause] = []
+    seen = {start}
+    queue = deque([start])
+    while queue:
+        u = queue.popleft()
+        for edge in g.edges[u]:
+            v = edge.other
+            if v in seen:
+                continue
+            seen.add(v)
+            queue.append(v)
+            cols = edge.other_cols | g.pinned[v] | g.grouped[v]
+            verdict, how = ctx.unique(scope, v, cols)
+            if verdict is False:
+                causes.append(Cause(v, edge.other_cols, True, how))
+            elif verdict is None:
+                causes.append(Cause(v, edge.other_cols, False, how))
+    for other in g.aliases:  # not connected at all: a cross join
+        if other in seen:
+            continue
+        src = scope.sources.get(other)
+        if isinstance(src, Scope) and derived_unique(src, set()) is True:
+            continue  # a one-row subquery, e.g. (SELECT max(x) ...)
+        causes.append(Cause(other, set(), True, "cross"))
+    return causes
+
+
+@rule("WN101", "join-fanout", "An aggregate counts rows that a one-to-many join has repeated.")
+def check_fanout(ctx: Context):
+    for scope in ctx.scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select) or len(scope.selected_sources) < 2:
+            continue
+        g = build_graph(scope)
+        cache: dict[str, list[Cause]] = {}
+        seen_nodes: set[int] = set()
+        for agg in own_nodes(select, AGGS):
+            if isinstance(agg.parent, exp.Window) or id(agg) in seen_nodes:
+                continue
+            seen_nodes.add(id(agg))
+            if isinstance(agg.this, exp.Distinct):
+                continue
+            refs = {c.table for c in agg.find_all(exp.Column) if c.table in g.edges}
+            star = not refs
+            targets = refs or set(g.aliases)
+            per_target = {}
+            for t in targets:
+                if t not in cache:
+                    cache[t] = multipliers(ctx, scope, g, t)
+                per_target[t] = cache[t]
+            if not all(per_target.values()):
+                continue  # some referenced table keeps its grain: the value is per-row correct
+            target = sorted(targets)[0] if star else sorted(refs)[0]
+            causes = per_target[target]
+            definite = [c for c in causes if c.definite]
+            cause = definite[0] if definite else causes[0]
+            severity = "error" if definite else "warning"
+            yield _finding(ctx, scope, agg, target, cause, severity, star)
+
+
+def _finding(ctx: Context, scope: Scope, agg: exp.Expression, target: str, cause: Cause, severity: str, star: bool):
+    agg_sql = ctx.render(agg, 60)
+    via_name = ctx.base_table(scope, cause.via) or cause.via
+    if cause.how == "cross":
+        why = f"{via_name} is joined without a condition (a cross join)"
+    else:
+        on = ", ".join(f"{cause.via}.{c}" for c in sorted(cause.cols)) or "its join columns"
+        sure = "is not unique" if cause.definite else "may not be unique"
+        why = f"{via_name} {sure} on {on}, so it can match several rows"
+    if star:
+        msg = f"{agg_sql} counts joined rows, and every table here is repeated by a join: {why}."
+        hint = "Count the rows you mean with COUNT(DISTINCT <key>), or aggregate each one-to-many table in its own subquery first."
+    else:
+        verb = {"Sum": "adds", "Avg": "averages", "Count": "counts"}.get(type(agg).__name__, "aggregates")
+        msg = (
+            f"{agg_sql} {verb} each {target} row once per matching {cause.via} row: {why}. "
+            f"The result is inflated." if verb != "averages" else
+            f"{agg_sql} weights each {target} row by its number of matching {cause.via} rows: {why}."
+        )
+        hint = (
+            f"Aggregate {via_name} in a subquery or CTE before joining it, or aggregate {target} "
+            f"separately and join the totals."
+        )
+    if not cause.definite and cause.how == "unknown":
+        hint += f" (Could not verify keys for {via_name}: pass --schema or --db to make this certain.)"
+    f = ctx.finding("WN101", severity, agg, msg, hint=hint, data={"target": target, "via": cause.via})
+    if ctx.db is not None and not star:
+        f.evidence = measure(ctx, scope, agg, target) or ""
+    return f
+
+
+def measure(ctx: Context, scope: Scope, agg: exp.Expression, target: str) -> str | None:
+    """Count how often each ``target`` row is repeated in the real data."""
+    db = ctx.db
+    rowid = db.rowid(target) if db else None
+    if rowid is None or ctx.base_table(scope, target) is None:
+        return None
+    select = scope.expression
+    probe = _with(ctx, _clone_from(select, exp.select("COUNT(*)", f"COUNT(DISTINCT {rowid})")))
+    try:
+        (n, d), = db.query(probe.sql(dialect=db.dialect))
+    except Exception:
+        return None
+    if not d or n <= d:
+        return None
+    text = f"In this database the join produces {n:,} rows for {d:,} distinct {target} rows ({n / d:.2f}x on average)."
+    if isinstance(agg, exp.Sum) and select.args.get("group") is None:
+        once = _clone_from(select, exp.select(
+            exp.alias_(exp.maybe_parse(rowid), "_wn_row"), exp.alias_(agg.this.copy(), "_wn_val")
+        ).distinct())
+        once = exp.select("SUM(_wn_val)").from_(once.subquery("_wn"))
+        full = _clone_from(select, exp.select(agg.copy()))
+        try:
+            (as_written,), = db.query(_with(ctx, full).sql(dialect=db.dialect))
+            (counted_once,), = db.query(_with(ctx, once).sql(dialect=db.dialect))
+            text += f" As written: {_fmt(as_written)}. Counting each {target} row once: {_fmt(counted_once)}."
+        except Exception:
+            pass
+    return text
+
+
+def _clone_from(select: exp.Select, into: exp.Select) -> exp.Select:
+    """Copy FROM, JOINs and WHERE of ``select`` onto ``into``."""
+    into.set("from_", select.args["from_"].copy())
+    into.set("joins", [j.copy() for j in select.args.get("joins") or []])
+    if select.args.get("where") is not None:
+        into.set("where", select.args["where"].copy())
+    return into
+
+
+def _with(ctx: Context, query: exp.Select) -> exp.Select:
+    with_ = ctx.tree.args.get("with_")
+    if with_ is not None:
+        query.set("with_", with_.copy())
+    return query
+
+
+def _fmt(v) -> str:
+    if isinstance(v, float):
+        return f"{v:,.2f}"
+    try:
+        return f"{int(v):,}" if float(v) == int(v) else str(v)
+    except (TypeError, ValueError):
+        return str(v)
