@@ -70,7 +70,10 @@ class DuckDB(Database):
 
     @classmethod
     def open(cls, path: str) -> DuckDB:
-        import duckdb
+        try:
+            import duckdb
+        except ImportError as e:
+            raise SystemExit("--db duckdb:... needs DuckDB: pip install 'wrongnumber[duckdb]'") from e
 
         return cls(duckdb.connect(path, read_only=path != ":memory:"))
 

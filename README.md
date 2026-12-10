@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img alt="wrongnumber: your SQL ran, the number is still wrong" src="docs/assets/banner-light.svg" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/banner-dark.svg">
+    <img alt="wrongnumber: your SQL ran, the number is still wrong" src="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/banner-light.svg" width="860">
   </picture>
 </p>
 
@@ -48,7 +48,7 @@ WHERE i.sku LIKE 'MUG%'
 drop them. With `--db` it also **measures the damage on your data**:
 
 <p align="center">
-  <img alt="wrongnumber output: join fan-out inflates SUM(o.amount) from 6,568.66 to 11,992.70" src="docs/assets/demo.svg" width="860">
+  <img alt="wrongnumber output: join fan-out inflates SUM(o.amount) from 6,568.66 to 11,992.70" src="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/demo.svg" width="860">
 </p>
 
 ## Quick start

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img alt="wrongnumber" src="docs/assets/banner-light.svg" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/banner-dark.svg">
+    <img alt="wrongnumber" src="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/banner-light.svg" width="860">
   </picture>
 </p>
 
@@ -35,7 +35,7 @@ WHERE i.sku LIKE 'MUG%'
 `wrongnumber` 会分析出哪些 JOIN 会重复行、哪些条件会悄悄丢行。连上数据库时，它还会**实测这个数字偏了多少**：
 
 <p align="center">
-  <img alt="wrongnumber 输出示例" src="docs/assets/demo.svg" width="860">
+  <img alt="wrongnumber 输出示例" src="https://raw.githubusercontent.com/number8868/wrongnumber/main/docs/assets/demo.svg" width="860">
 </p>
 
 ## 快速开始
