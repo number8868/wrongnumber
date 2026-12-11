@@ -239,7 +239,7 @@ def check(
     try:
         statements = sqlglot.parse(sql, read=dialect)
     except SqlglotError as e:
-        report.errors.append(f"could not parse SQL: {e}")
+        report.errors.append("could not parse SQL: " + re.sub(r"\x1b\[[0-9;]*m", "", str(e)))
         return report
     for i, stmt in enumerate(s for s in statements if s is not None):
         ctx = build_context(sql, stmt, dialect, schema, db, i)

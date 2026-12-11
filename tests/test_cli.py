@@ -41,3 +41,18 @@ def test_feedback_prompt():
     text = wrongnumber.feedback(rep)
     assert "WN203" in text and "IS NULL" in text
     assert wrongnumber.feedback(wrongnumber.check("select 1")) == ""
+
+
+def test_missing_file_is_a_clean_error(capsys):
+    assert main(["does-not-exist.sql"]) == 2
+    assert "no such file" in capsys.readouterr().err
+
+
+def test_parse_failure_summary_is_not_clean(tmp_path, capsys):
+    bad = tmp_path / "bad.sql"
+    bad.write_text("SELEC FROM;")
+    assert main([str(bad), "--color", "never"]) == 2
+    out = capsys.readouterr().out
+    assert "could not be parsed" in out
+    assert "No wrong numbers" not in out
+    assert "\x1b[" not in out

@@ -71,8 +71,13 @@ def format_text(reports: list[Report], style: Style, width: int = 100) -> str:
             out.append(f"{style(rep.source, 'bold')}  {style('failed', 'bold', 'red')}  {err}")
     counts = {s: sum(f.severity == s for r in reports for f in r.findings) for s in SEVERITIES}
     files = len(reports)
+    failed = sum(bool(r.errors) for r in reports)
+    if failed:
+        out.append(style(f"{failed} of {files} file{'s' * (files != 1)} could not be parsed.", "red"))
     if sum(counts.values()) == 0:
-        out.append(style(f"No wrong numbers found in {files} file{'s' * (files != 1)}.", "green"))
+        if failed < files:
+            checked = files - failed
+            out.append(style(f"No wrong numbers found in {checked} file{'s' * (checked != 1)}.", "green"))
     else:
         parts = [style(f"{n} {s}{'s' * (n != 1)}", SEV_COLOR[s]) for s, n in counts.items() if n]
         out.append(f"Found {', '.join(parts)} in {files} file{'s' * (files != 1)}.")
@@ -133,8 +138,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             inputs.append(("<stdin>", sys.stdin.read()))
             continue
         path = Path(name)
+        if not path.exists():
+            print(f"wrongnumber: {name}: no such file or directory", file=sys.stderr)
+            return 2
         files = sorted(path.rglob("*.sql")) if path.is_dir() else [path]
-        inputs.extend((str(p), p.read_text()) for p in files)
+        inputs.extend((str(p), p.read_text(encoding="utf-8", errors="replace")) for p in files)
     if not inputs:
         print("wrongnumber: nothing to check (pass .sql files, a directory, '-' or --sql)", file=sys.stderr)
         return 2
